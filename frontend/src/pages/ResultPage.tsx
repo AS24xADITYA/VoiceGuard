@@ -17,8 +17,9 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { api } from '../api/endpoints';
+import { apiClient } from '../api/client';
 import { useAuthStore } from '../store/authStore';
-import { AnalysisResponse, ChallengeVerifyResponse, FusionResult, VerdictType } from '../types/api';
+import { AnalysisArtifact, AnalysisResponse, ChallengeVerifyResponse, FusionResult, VerdictType } from '../types/api';
 import { COPY } from '../i18n/en';
 import { VerdictCard } from '../components/analysis/VerdictCard';
 import { SignalCard } from '../components/analysis/SignalCard';
@@ -144,6 +145,44 @@ export const ResultPage: React.FC = () => {
   }, [id]);
 
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  const accessToken = useAuthStore((state) => state.accessToken);
+  const [blobUrls, setBlobUrls] = useState<Record<string, string>>({});
+
+  // When authenticated, fetch protected artifacts via apiClient (carries Bearer JWT) into object URLs
+  useEffect(() => {
+    if (!data?.artifacts?.length || !accessToken) {
+      setBlobUrls({});
+      return;
+    }
+    let cancelled = false;
+    const created: string[] = [];
+
+    (async () => {
+      const nextMap: Record<string, string> = {};
+      await Promise.all(
+        data.artifacts.map(async (art) => {
+          try {
+            const res = await apiClient.get(`/artifacts/${art.id}`, { responseType: 'blob' });
+            const objUrl = URL.createObjectURL(res.data);
+            created.push(objUrl);
+            nextMap[art.id] = objUrl;
+          } catch {
+            // Leave unmapped; fallback to direct URL
+          }
+        })
+      );
+      if (!cancelled) {
+        setBlobUrls(nextMap);
+      } else {
+        created.forEach((u) => URL.revokeObjectURL(u));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      created.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [data?.id, data?.artifacts?.length, accessToken]);
 
   const handleDelete = async () => {
     if (!id) return;
@@ -211,25 +250,41 @@ export const ResultPage: React.FC = () => {
     );
   }
 
-  // Artifact URLs
+  // Artifact URLs (direct for guest records, Bearer-fetched blob URLs for authenticated records)
   const artifacts = data.artifacts || [];
+  const resolveArtifactUrl = (art?: AnalysisArtifact | null): string | null => {
+    if (!art) return null;
+    if (accessToken && blobUrls[art.id]) return blobUrls[art.id];
+    return api.artifacts.getUrl(data.id, art.id) ?? art.download_url;
+  };
+
   const audioArtifact = artifacts.find((a) => a.kind === 'canonical_audio');
   const specArtifact = artifacts.find((a) => a.kind === 'spectrogram');
   const overlayArtifact = artifacts.find((a) => a.kind === 'gradcam_overlay');
   const heatmapArtifact = artifacts.find((a) => a.kind === 'gradcam_heatmap');
 
-  const audioUrl = audioArtifact
-    ? (api.artifacts.getUrl(data.id, audioArtifact.id) ?? audioArtifact.download_url)
-    : null;
-  const specUrl = specArtifact
-    ? (api.artifacts.getUrl(data.id, specArtifact.id) ?? specArtifact.download_url)
-    : null;
-  const overlayUrl = overlayArtifact
-    ? (api.artifacts.getUrl(data.id, overlayArtifact.id) ?? overlayArtifact.download_url)
-    : null;
-  const heatmapUrl = heatmapArtifact
-    ? (api.artifacts.getUrl(data.id, heatmapArtifact.id) ?? heatmapArtifact.download_url)
-    : null;
+  const audioUrl = resolveArtifactUrl(audioArtifact);
+  const specUrl = resolveArtifactUrl(specArtifact);
+  const overlayUrl = resolveArtifactUrl(overlayArtifact);
+  const heatmapUrl = resolveArtifactUrl(heatmapArtifact);
+
+  // Per-window artifact URL mapping so switching windows updates spectrogram/heatmap/overlay
+  const windowArtifacts: Record<number, { spectrogramUrl?: string | null; overlayUrl?: string | null; heatmapUrl?: string | null }> = {};
+  for (const win of data.explanation?.windows || []) {
+    const suffix = `_w${win.window_index}.png`;
+    const wSpec = artifacts.find((a) => a.kind === 'spectrogram' && a.download_url?.endsWith(suffix));
+    const wOverlay = artifacts.find((a) => a.kind === 'gradcam_overlay' && a.download_url?.endsWith(suffix));
+    const wHeatmap = artifacts.find((a) => a.kind === 'gradcam_heatmap' && a.download_url?.endsWith(suffix));
+    windowArtifacts[win.window_index] = {
+      spectrogramUrl: resolveArtifactUrl(wSpec) ?? specUrl,
+      overlayUrl: resolveArtifactUrl(wOverlay) ?? overlayUrl,
+      heatmapUrl: resolveArtifactUrl(wHeatmap) ?? heatmapUrl,
+    };
+  }
+
+  const latestCompletedChallenge = [...(data.challenges || [])]
+    .reverse()
+    .find((c) => c.consistency_score !== undefined && c.consistency_score !== null);
 
   // Fusion & verdict metadata — map backend field names to frontend expectations
   const rawFusion: Partial<FusionResult> & Record<string, any> = data.fusion || {};
@@ -380,14 +435,10 @@ export const ResultPage: React.FC = () => {
           {/* Card 3: Interactive Challenge */}
           <SignalCard
             title="Challenge–Response"
-            score={
-              data.challenges.length > 0 && data.challenges[0].consistency_score !== undefined
-                ? data.challenges[0].consistency_score
-                : 0
-            }
+            score={latestCompletedChallenge?.consistency_score ?? 0}
             scoreLabel="Consistency Delta"
-            status={data.challenges.length > 0 ? 'available' : 'unavailable'}
-            reason={data.challenges.length === 0 ? 'Not yet performed for this analysis' : undefined}
+            status={latestCompletedChallenge ? 'available' : 'unavailable'}
+            reason={!latestCompletedChallenge ? 'Not yet performed for this analysis' : undefined}
           >
             <div className="space-y-2 pt-2 border-t border-border-subtle/50 text-xs">
               <div className="flex justify-between text-text-tertiary font-mono">
@@ -418,6 +469,7 @@ export const ResultPage: React.FC = () => {
           spectrogramUrl={specUrl}
           overlayUrl={overlayUrl}
           heatmapUrl={heatmapUrl}
+          windowArtifacts={windowArtifacts}
           windows={data.explanation?.windows || []}
         />
 

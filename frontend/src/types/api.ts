@@ -252,7 +252,10 @@ export interface ChallengeVerifyResponse {
   consistency_score: number;
   passed: boolean;
   compliance: {
+    matched?: boolean;
     phrase_matched?: boolean;
+    similarity?: number;
+    required_phrase?: string | null;
     transcription?: string;
     expected_phrase?: string;
   };

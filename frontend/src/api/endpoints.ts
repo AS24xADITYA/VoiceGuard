@@ -70,21 +70,25 @@ export const api = {
   // Challenge
   challenge: {
     issue: async (analysisId: string, challengeType?: string): Promise<ChallengeIssueResponse> => {
-      const res = await apiClient.post(`/analyses/${analysisId}/challenge`, {
-        challenge_type: challengeType,
+      const formData = new FormData();
+      if (challengeType) {
+        formData.append('challenge_type', challengeType);
+      }
+      const res = await apiClient.post(`/analyses/${analysisId}/challenges`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
       });
       return res.data;
     },
     verify: async (
-      analysisId: string,
+      _analysisId: string,
       challengeId: string,
       audioBlob: Blob,
       filename = 'response.wav'
     ): Promise<ChallengeVerifyResponse> => {
       const formData = new FormData();
-      formData.append('audio', audioBlob, filename);
+      formData.append('file', audioBlob, filename);
       const res = await apiClient.post(
-        `/analyses/${analysisId}/challenge/${challengeId}/response`,
+        `/challenges/${challengeId}/respond`,
         formData,
         {
           headers: { 'Content-Type': 'multipart/form-data' },

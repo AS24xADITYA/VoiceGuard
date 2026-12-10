@@ -105,53 +105,77 @@ async def process_analysis_background(
             # Refresh the analysis from DB since stage callbacks used separate sessions
             await db.refresh(analysis)
 
-            # Store artifacts into storage backend
+            def _store_artifact(
+                storage_key: str,
+                file_path: Path,
+                kind: str,
+                content_type: str,
+                sha256_override: str | None = None,
+            ) -> None:
+                if not file_path.is_file():
+                    return
+                storage.put(storage_key, file_path.read_bytes(), content_type=content_type)
+                db.add(
+                    Artifact(
+                        analysis_id=analysis_id,
+                        kind=kind,
+                        storage_key=storage_key,
+                        content_type=content_type,
+                        size_bytes=file_path.stat().st_size,
+                        sha256=sha256_override or compute_sha256(file_path),
+                    )
+                )
+
+            # Store canonical audio
             canonical_path = result.audio_meta.canonical_path
-            if canonical_path.is_file():
-                key = f"analyses/{analysis_id}/canonical.wav"
-                storage.put(key, canonical_path.read_bytes(), content_type="audio/wav")
-                art_audio = Artifact(
-                    analysis_id=analysis_id,
-                    kind="canonical_audio",
-                    storage_key=key,
-                    content_type="audio/wav",
-                    size_bytes=canonical_path.stat().st_size,
-                    sha256=result.audio_meta.sha256,
-                )
-                db.add(art_audio)
+            _store_artifact(
+                f"analyses/{analysis_id}/canonical.wav",
+                canonical_path,
+                kind="canonical_audio",
+                content_type="audio/wav",
+                sha256_override=result.audio_meta.sha256,
+            )
 
-            # Store spectrogram if present
-            if result.acoustic and result.acoustic.spectrogram_path.is_file():
-                spec_path = result.acoustic.spectrogram_path
-                key = f"analyses/{analysis_id}/spectrogram.png"
-                storage.put(key, spec_path.read_bytes(), content_type="image/png")
-                art_spec = Artifact(
-                    analysis_id=analysis_id,
-                    kind="spectrogram",
-                    storage_key=key,
-                    content_type="image/png",
-                    size_bytes=spec_path.stat().st_size,
-                    sha256=compute_sha256(spec_path),
-                )
-                db.add(art_spec)
-
-            # Store heatmap and overlay if explanation present
+            # Store per-window spectrogram, Grad-CAM heatmap, and overlay PNGs
+            stored_any_spec = False
             if result.explanation and result.explanation.windows:
                 for win in result.explanation.windows:
                     w_idx = win["window_index"]
-                    o_path = Path(win["overlay_path"])
-                    if o_path.is_file():
-                        key = f"analyses/{analysis_id}/overlay_w{w_idx}.png"
-                        storage.put(key, o_path.read_bytes(), content_type="image/png")
-                        art_overlay = Artifact(
-                            analysis_id=analysis_id,
-                            kind="gradcam_overlay",
-                            storage_key=key,
+                    if win.get("spectrogram_path"):
+                        sp = Path(win["spectrogram_path"])
+                        if sp.is_file():
+                            _store_artifact(
+                                f"analyses/{analysis_id}/spectrogram_w{w_idx}.png",
+                                sp,
+                                kind="spectrogram",
+                                content_type="image/png",
+                            )
+                            stored_any_spec = True
+                    if win.get("heatmap_path"):
+                        hp = Path(win["heatmap_path"])
+                        _store_artifact(
+                            f"analyses/{analysis_id}/heatmap_w{w_idx}.png",
+                            hp,
+                            kind="gradcam_heatmap",
                             content_type="image/png",
-                            size_bytes=o_path.stat().st_size,
-                            sha256=compute_sha256(o_path),
                         )
-                        db.add(art_overlay)
+                    if win.get("overlay_path"):
+                        op = Path(win["overlay_path"])
+                        _store_artifact(
+                            f"analyses/{analysis_id}/overlay_w{w_idx}.png",
+                            op,
+                            kind="gradcam_overlay",
+                            content_type="image/png",
+                        )
+
+            # Fallback if acoustic branch produced a standalone spectrogram without explanation
+            if not stored_any_spec and result.acoustic and result.acoustic.spectrogram_path.is_file():
+                _store_artifact(
+                    f"analyses/{analysis_id}/spectrogram.png",
+                    result.acoustic.spectrogram_path,
+                    kind="spectrogram",
+                    content_type="image/png",
+                )
 
             # Update analysis record with results
             analysis.status = "COMPLETE"

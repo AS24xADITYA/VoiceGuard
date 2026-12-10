@@ -4,10 +4,17 @@ import { AxisExtents, PeakRegion, ExplanationWindow } from '../../types/api';
 import { COPY } from '../../i18n/en';
 import { Card } from '../ui/Card';
 
+export interface WindowArtifactUrls {
+  spectrogramUrl?: string | null;
+  overlayUrl?: string | null;
+  heatmapUrl?: string | null;
+}
+
 export interface SpectrogramViewerProps {
   spectrogramUrl?: string | null;
   overlayUrl?: string | null;
   heatmapUrl?: string | null;
+  windowArtifacts?: Record<number, WindowArtifactUrls>;
   windows?: ExplanationWindow[];
   defaultOpacity?: number;
 }
@@ -16,6 +23,7 @@ export const SpectrogramViewer: React.FC<SpectrogramViewerProps> = ({
   spectrogramUrl,
   overlayUrl,
   heatmapUrl,
+  windowArtifacts,
   windows = [],
   defaultOpacity = 0.45,
 }) => {
@@ -24,6 +32,13 @@ export const SpectrogramViewer: React.FC<SpectrogramViewerProps> = ({
   const [selectedWindowIdx, setSelectedWindowIdx] = useState<number>(0);
 
   const activeWindow = windows[selectedWindowIdx] || windows[0];
+  const winKey = activeWindow?.window_index;
+  const winUrls = winKey !== undefined ? windowArtifacts?.[winKey] : undefined;
+
+  const activeSpecUrl = winUrls?.spectrogramUrl ?? spectrogramUrl ?? null;
+  const activeOverlayUrl = winUrls?.overlayUrl ?? overlayUrl ?? null;
+  const activeHeatmapUrl = winUrls?.heatmapUrl ?? heatmapUrl ?? null;
+  const hasAnyVisual = Boolean(activeSpecUrl || activeOverlayUrl || activeHeatmapUrl);
 
   const rawExtents = (activeWindow as any)?.axis_extents || (windows[0] as any)?.axis_extents || {};
   const axisExtents: AxisExtents = {
@@ -103,8 +118,8 @@ export const SpectrogramViewer: React.FC<SpectrogramViewerProps> = ({
         </div>
       )}
 
-      {/* Opacity Control for Overlay */}
-      {activeTab === 'overlay' && (
+      {/* Opacity Control for Overlay (active when both spectrogram & heatmap layers exist) */}
+      {activeTab === 'overlay' && activeSpecUrl && activeHeatmapUrl && (
         <div className="flex items-center gap-3 p-2.5 rounded-md bg-bg-elevated border border-border-subtle text-xs">
           <Sliders className="w-4 h-4 text-text-tertiary shrink-0" />
           <span className="text-text-secondary font-mono">Heatmap Opacity:</span>
@@ -124,61 +139,65 @@ export const SpectrogramViewer: React.FC<SpectrogramViewerProps> = ({
         </div>
       )}
 
-      {/* Visual Canvas Area with React-Drawn Crisp Axes */}
+      {/* Visual Canvas Area */}
       <div className="relative rounded-lg overflow-hidden border border-border-strong bg-bg-base">
-        {/* Y-Axis (Frequency) Labels */}
-        <div className="absolute left-2 top-2 bottom-6 flex flex-col justify-between text-[10px] font-mono text-text-secondary pointer-events-none z-20">
-          <span className="bg-bg-base/80 px-1 rounded shadow-sm">
-            {(axisExtents.freq_max_hz / 1000).toFixed(1)} kHz
-          </span>
-          <span className="bg-bg-base/80 px-1 rounded shadow-sm">
-            {((axisExtents.freq_max_hz + axisExtents.freq_min_hz) / 2000).toFixed(1)} kHz
-          </span>
-          <span className="bg-bg-base/80 px-1 rounded shadow-sm">
-            {(axisExtents.freq_min_hz / 1000).toFixed(1)} kHz
-          </span>
-        </div>
-
-        {/* X-Axis (Time) Labels */}
-        <div className="absolute left-14 right-2 bottom-1 flex justify-between text-[10px] font-mono text-text-secondary pointer-events-none z-20">
-          <span className="bg-bg-base/80 px-1 rounded shadow-sm">
-            {axisExtents.time_start_s.toFixed(1)}s
-          </span>
-          <span className="bg-bg-base/80 px-1 rounded shadow-sm">
-            {((axisExtents.time_start_s + axisExtents.time_end_s) / 2).toFixed(1)}s
-          </span>
-          <span className="bg-bg-base/80 px-1 rounded shadow-sm">
-            {axisExtents.time_end_s.toFixed(1)}s
-          </span>
-        </div>
-
-        {/* Image Containers */}
-        <div className="relative w-full aspect-[2/1] min-h-[260px] flex items-center justify-center bg-bg-surface">
-          {spectrogramUrl ? (
+        <div className="relative w-full aspect-[5/2] min-h-[260px] flex items-center justify-center bg-[#060908]">
+          {hasAnyVisual ? (
             <>
-              {/* Base Spectrogram */}
-              <img
-                src={spectrogramUrl}
-                alt={altText}
-                className="absolute inset-0 w-full h-full object-cover"
-              />
+              {activeTab === 'spectrogram' && (
+                activeSpecUrl ? (
+                  <img
+                    src={activeSpecUrl}
+                    alt={altText}
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <img
+                    src={activeOverlayUrl || activeHeatmapUrl || ''}
+                    alt={altText}
+                    className="w-full h-full object-contain"
+                  />
+                )
+              )}
 
-              {/* Heatmap / Overlay Layer */}
-              {activeTab === 'heatmap' && heatmapUrl && (
-                <img
-                  src={heatmapUrl}
-                  alt="Grad-CAM activation heatmap"
-                  className="absolute inset-0 w-full h-full object-cover z-10"
-                />
+              {activeTab === 'heatmap' && (
+                activeHeatmapUrl ? (
+                  <img
+                    src={activeHeatmapUrl}
+                    alt="Grad-CAM activation heatmap"
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <img
+                    src={activeOverlayUrl || activeSpecUrl || ''}
+                    alt="Grad-CAM activation overlay"
+                    className="w-full h-full object-contain"
+                  />
+                )
               )}
 
               {activeTab === 'overlay' && (
-                <img
-                  src={overlayUrl || heatmapUrl || spectrogramUrl}
-                  alt={altText}
-                  style={{ opacity: overlayUrl ? 1.0 : opacity }}
-                  className="absolute inset-0 w-full h-full object-cover z-10 pointer-events-none transition-opacity duration-150"
-                />
+                activeSpecUrl && activeHeatmapUrl && Math.abs(opacity - defaultOpacity) > 0.01 ? (
+                  <div className="relative w-full h-full flex items-center justify-center">
+                    <img
+                      src={activeSpecUrl}
+                      alt={altText}
+                      className="absolute inset-0 w-full h-full object-contain"
+                    />
+                    <img
+                      src={activeHeatmapUrl}
+                      alt="Grad-CAM attention overlay"
+                      style={{ opacity, mixBlendMode: 'screen' }}
+                      className="absolute inset-0 w-full h-full object-contain pointer-events-none transition-opacity duration-150"
+                    />
+                  </div>
+                ) : (
+                  <img
+                    src={activeOverlayUrl || activeHeatmapUrl || activeSpecUrl || ''}
+                    alt={altText}
+                    className="w-full h-full object-contain"
+                  />
+                )
               )}
             </>
           ) : (

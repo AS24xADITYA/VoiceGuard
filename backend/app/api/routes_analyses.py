@@ -288,6 +288,7 @@ async def get_analysis(
         {
             "id": c.id,
             "type": c.challenge_type,
+            "challenge_type": c.challenge_type,
             "prompt": c.prompt_text,
             "expected_phrase": c.expected_phrase,
             "status": c.status,

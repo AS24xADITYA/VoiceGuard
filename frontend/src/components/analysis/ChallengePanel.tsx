@@ -25,6 +25,15 @@ export interface ChallengePanelProps {
   onVerificationComplete?: (verifyRes: ChallengeVerifyResponse) => void;
 }
 
+function _extractApiError(err: any, fallback: string): string {
+  const errObj = err?.response?.data?.error;
+  if (errObj && typeof errObj.message === 'string') return errObj.message;
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === 'string') return detail;
+  if (detail && typeof detail.message === 'string') return detail.message;
+  return err?.message || fallback;
+}
+
 export const ChallengePanel: React.FC<ChallengePanelProps> = ({
   analysisId,
   initialVerdict = 'MODERATE',
@@ -46,7 +55,7 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
       setChallengeData(res);
       setStep('brief');
     } catch (err: any) {
-      setError(err.response?.data?.detail || err.message || 'Failed to issue challenge');
+      setError(_extractApiError(err, 'Failed to issue challenge'));
     } finally {
       setLoading(false);
     }
@@ -57,11 +66,13 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
     setStep('evaluating');
     setError(null);
     try {
+      const mime = (blob.type || '').toLowerCase();
+      const ext = mime.includes('webm') ? 'webm' : mime.includes('mp4') ? 'mp4' : 'wav';
       const verifyRes = await api.challenge.verify(
         analysisId,
         challengeData.id,
         blob,
-        'challenge_response.wav'
+        `challenge_response.${ext}`
       );
       setVerifyResult(verifyRes);
       setStep('result');
@@ -69,7 +80,7 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
         onVerificationComplete(verifyRes);
       }
     } catch (err: any) {
-      setError(err.response?.data?.detail || err.message || 'Failed to verify response');
+      setError(_extractApiError(err, 'Failed to verify response'));
       setStep('brief');
     }
   };
@@ -169,7 +180,7 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
             Speak the prompted phrase clearly: <strong>{challengeData.prompt_text}</strong>
           </div>
           <AudioRecorder
-            maxDurationSeconds={challengeData.expected_duration_s + 5}
+            maxDurationSeconds={Math.max(10, (challengeData.expected_duration_s || 5) + 5)}
             onComplete={handleAudioRecorded}
           />
         </div>
@@ -249,7 +260,7 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
             <div className="p-3 rounded-md bg-bg-elevated border border-border-subtle">
               <span className="text-text-tertiary font-mono block">Phrase Match:</span>
               <span className="text-base font-mono font-bold text-text-primary">
-                {verifyResult.compliance?.phrase_matched ? (
+                {(verifyResult.compliance?.matched ?? verifyResult.compliance?.phrase_matched) ? (
                   <span className="text-risk-low flex items-center gap-1">
                     <CheckCircle2 className="w-4 h-4" /> Passed
                   </span>
@@ -289,6 +300,20 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Verification Notes */}
+          {Array.isArray(verifyResult.notes) && verifyResult.notes.length > 0 && (
+            <div className="p-3.5 rounded-lg bg-bg-elevated border border-border-subtle space-y-1.5 text-xs">
+              <span className="font-mono font-semibold text-text-secondary uppercase block">
+                Verification Notes:
+              </span>
+              <ul className="list-disc list-inside text-text-secondary space-y-1">
+                {verifyResult.notes.map((note, idx) => (
+                  <li key={idx}>{note}</li>
+                ))}
+              </ul>
             </div>
           )}
 
