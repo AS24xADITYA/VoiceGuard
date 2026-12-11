@@ -168,11 +168,13 @@ async def create_analysis(
             cur_whisper = getattr(reg.get("whisper"), "version", None)
             cur_scam = getattr(reg.get("scam"), "version", None)
             cur_fuser = getattr(reg.get("fusion"), "version", None)
+            cur_explainer = getattr(reg.get("explainer"), "version", None)
             stored_versions = existing.model_versions or {}
             versions_match = (
                 (not cur_whisper or stored_versions.get("transcriber") == cur_whisper)
                 and (not cur_scam or stored_versions.get("scam_classifier") == cur_scam)
                 and (not cur_fuser or stored_versions.get("fuser") == cur_fuser)
+                and (not cur_explainer or stored_versions.get("explainer") == cur_explainer)
             )
             if versions_match:
                 temp_file.unlink(missing_ok=True)

@@ -102,3 +102,23 @@ def test_explainer_graceful_degradation():
     explainer = GradCAMExplainer(acoustic_model=None)
     result = explainer.explain("nonexistent_path.wav")
     assert result is None
+
+
+def test_gradcam_nonzero_on_speech_spectrogram(tmp_path: Path):
+    """Verify Grad-CAM activates non-zero spatial attention on real log-mel spectrograms."""
+    from ai.audio.features import log_mel, normalize_spectrogram, spectrogram_to_tensor
+
+    y = create_synthetic_audio(duration_s=4.5, sr=16000)
+    tensor = spectrogram_to_tensor(normalize_spectrogram(log_mel(y, sr=16000)))
+    x = torch.from_numpy(tensor).unsqueeze(0).requires_grad_(True)
+
+    model = AcousticDeepfakeCNN(backbone="efficientnet_b0", pretrained=False)
+    model.eval()
+    gradcam = GradCAM(model, model.gradcam_target_layer)
+
+    with torch.enable_grad():
+        cam = gradcam(x, class_idx=1)
+
+    assert cam.shape == (128, 400)
+    assert cam.max() > 0.5
+    assert (cam > 0).sum() > 100

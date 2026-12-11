@@ -66,10 +66,12 @@ class AcousticDeepfakeCNN(nn.Module):
     def gradcam_target_layer(self) -> nn.Module:
         """Final convolutional block before pooling for Grad-CAM explainability."""
         if "efficientnet" in self.backbone_name:
-            # EfficientNet conv_head
+            # Post-BN+SiLU feature map before global pooling (conv_head pre-BN activations can be negative)
+            if hasattr(self.backbone, "bn2"):
+                return self.backbone.bn2
             if hasattr(self.backbone, "conv_head"):
                 return self.backbone.conv_head
-            raise AttributeError("EfficientNet backbone has no conv_head attribute")
+            raise AttributeError("EfficientNet backbone has no bn2 or conv_head attribute")
         elif "resnet" in self.backbone_name:
             # ResNet layer4[-1]
             if hasattr(self.backbone, "layer4"):

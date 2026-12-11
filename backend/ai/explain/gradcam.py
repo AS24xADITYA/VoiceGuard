@@ -117,7 +117,7 @@ class GradCAMExplainer(Component):
         self,
         acoustic_model: AcousticDeepfakeCNN | None = None,
         acoustic_detector: Any | None = None,
-        version: str = "gradcam-v0.1.0",
+        version: str = "gradcam-v0.2.0",
     ) -> None:
         self._name: Final[str] = "explainer"
         self._version = version
