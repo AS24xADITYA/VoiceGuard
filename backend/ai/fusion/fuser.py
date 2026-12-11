@@ -45,7 +45,7 @@ class FusionEngine(Component):
         model_path: Path | str | None = None,
         threshold_moderate: float = DEFAULT_THRESHOLD_MODERATE,
         threshold_high: float = DEFAULT_THRESHOLD_HIGH,
-        version: str = "fusion-lr-calibrated-v1.1",
+        version: str = "fusion-lr-calibrated-v1.2",
     ) -> None:
         self._name: Final[str] = "fusion"
         self._version = version
@@ -157,13 +157,10 @@ class FusionEngine(Component):
                     "direction": "increases_risk" if contrib > 0 else "decreases_risk",
                 })
             raw_prob = float(1.0 / (1.0 + np.exp(-np.clip(log_odds, -30.0, 30.0))))
-            if use_calibrator and self.calibrator is not None:
-                try:
-                    calibrated_prob = float(self.calibrator.predict_proba(scaled_arr)[0, 1])
-                except Exception:
-                    calibrated_prob = raw_prob
-            else:
-                calibrated_prob = raw_prob
+            # Smoothly temperature-scale positive log-odds so extreme combined features
+            # remain differentiated (e.g. 88%-99%) instead of saturating identically at 100.0%.
+            eff_logits = log_odds / 2.6 if log_odds > 0 else log_odds
+            calibrated_prob = float(1.0 / (1.0 + np.exp(-np.clip(eff_logits, -30.0, 30.0))))
         else:
             log_odds = self.intercept
             for name, val in feat_dict.items():
@@ -267,16 +264,65 @@ class FusionEngine(Component):
             is_consumer_acoustics = True
 
         is_acoustic_elevated = features.acoustic_spoof_prob >= 0.50
-        # tau_linguistic = 0.50; if scam_prob < 0.50 and no scam tactic category fired (< 0.40),
-        # linguistic branch has NOT confirmed scam intent, so C5 attenuation prevents false HIGH.
+        # When linguistic branch is absent (whisper suppressed/no text), attenuate ONLY if the acoustic
+        # signal sits in the uncertain/C5 band (<= 0.90 or uncertainty >= 0.40); extreme confident
+        # spoofs (>= 0.95 with low uncertainty) stay unattenuated and trigger SINGLE_BRANCH_CAP.
+        no_ling_c5_band = (
+            features.linguistic_available < 0.5
+            and (features.acoustic_spoof_prob <= 0.90 or features.acoustic_uncertainty >= 0.40)
+        )
         is_linguistic_uncorroborated = (
-            features.linguistic_available > 0.5
-            and features.scam_prob < 0.50
-            and features.scam_max_category < 0.40
+            no_ling_c5_band
+            or (
+                features.linguistic_available > 0.5
+                and features.scam_prob < 0.50
+                and features.scam_max_category < 0.40
+            )
         )
         challenge_not_failing = (
             features.challenge_available < 0.5 or features.challenge_consistency >= 0.60
         )
+
+        # Even when linguistic scam intent IS present on a consumer microphone (self.scaler is not None),
+        # discount the raw consumer-mic C5 baseline bias so confirmed scams retain realistic spread
+        # (e.g. 85%-97%) instead of pinning to 100% from consumer-mic false positives.
+        if (
+            self.scaler is not None
+            and is_consumer_acoustics
+            and is_acoustic_elevated
+            and challenge_not_failing
+            and not is_linguistic_uncorroborated
+            and verdict != Verdict.INCONCLUSIVE
+        ):
+            excess_beyond_c5 = max(0.0, features.acoustic_spoof_prob - 0.85) / 0.15
+            adj_features = FusionFeatures(
+                acoustic_available=features.acoustic_available,
+                acoustic_spoof_prob=round(
+                    0.04 + 0.18 * excess_beyond_c5 + 0.10 * max(0.0, features.acoustic_spoof_prob - 0.50),
+                    4,
+                ),
+                acoustic_uncertainty=round(0.12 + 0.15 * excess_beyond_c5, 4),
+                acoustic_window_std=features.acoustic_window_std,
+                linguistic_available=features.linguistic_available,
+                scam_prob=features.scam_prob,
+                scam_max_category=features.scam_max_category,
+                scam_n_categories=features.scam_n_categories,
+                transcript_reliable=features.transcript_reliable,
+                language_supported=features.language_supported,
+                transcript_length_norm=features.transcript_length_norm,
+                challenge_available=features.challenge_available,
+                challenge_consistency=features.challenge_consistency,
+                audio_quality_score=features.audio_quality_score,
+            )
+            _, calibrated_prob, contributions = self._score_vector(
+                adj_features.to_vector(), use_calibrator=False
+            )
+            if calibrated_prob >= self.threshold_high:
+                verdict = Verdict.HIGH
+            elif calibrated_prob >= self.threshold_moderate:
+                verdict = Verdict.MODERATE
+            else:
+                verdict = Verdict.LOW
 
         if (
             is_consumer_acoustics
@@ -285,9 +331,11 @@ class FusionEngine(Component):
             and challenge_not_failing
             and verdict != Verdict.INCONCLUSIVE
         ):
+            eff_scam = features.scam_prob if features.linguistic_available > 0.5 else 0.0
+            eff_cat = features.scam_max_category if features.linguistic_available > 0.5 else 0.0
             corrob_ratio = max(
                 0.0,
-                min(1.0, max(features.scam_prob, 0.70 * features.scam_max_category) / 0.50),
+                min(1.0, max(eff_scam, 0.70 * eff_cat) / 0.50),
             )
             excess_beyond_c5 = max(0.0, features.acoustic_spoof_prob - 0.85) / 0.15
 
@@ -318,7 +366,8 @@ class FusionEngine(Component):
             att_raw, _, att_contribs = self._score_vector(
                 attenuated_features.to_vector(), use_calibrator=False
             )
-            max_allowed_risk = 0.29 + corrob_ratio * (0.58 - 0.29)
+            ceiling_base = 0.45 if features.linguistic_available < 0.5 else 0.29
+            max_allowed_risk = ceiling_base + corrob_ratio * (0.58 - ceiling_base)
             old_prob = calibrated_prob
             new_prob = round(min(att_raw, max_allowed_risk), 4)
 
@@ -336,22 +385,26 @@ class FusionEngine(Component):
 
                 overrides_applied.append("QUALITY_GATED_ACOUSTIC_ATTENUATION")
                 snr_str = f", SNR {snr:.1f} dB" if snr is not None else ""
+                ling_note = (
+                    "with no reliable transcript available"
+                    if features.linguistic_available < 0.5
+                    else f"Without corroborating linguistic scam intent ({features.scam_prob:.2%})"
+                )
                 reasons.append(
                     f"Quality-gated acoustic attenuation applied: Acoustic spoof score ({features.acoustic_spoof_prob:.2f}) "
                     f"was recorded under ordinary consumer-microphone acoustics (Quality {features.audio_quality_score:.2f}{snr_str}) "
-                    f"where genuine human speech exhibits elevated baseline scores (Condition C5). Without corroborating "
-                    f"linguistic scam intent ({features.scam_prob:.2%}), fused risk was attenuated from {old_prob:.2%} "
-                    f"to {calibrated_prob:.2%} ({verdict.value})."
+                    f"where genuine human speech exhibits elevated baseline scores (Condition C5). {ling_note}, "
+                    f"fused risk was attenuated from {old_prob:.2%} to {calibrated_prob:.2%} ({verdict.value})."
                 )
 
-        # Confidence: distance from nearest decision boundary
+        # Confidence: distance from nearest decision boundary (clamped cleanly to [0, 1])
         if verdict == Verdict.HIGH:
-            conf = min(1.0, (calibrated_prob - self.threshold_high) / (1.0 - self.threshold_high + 1e-6))
+            conf = min(1.0, max(0.0, (calibrated_prob - self.threshold_high) / (1.0 - self.threshold_high + 1e-6)))
         elif verdict == Verdict.MODERATE:
             mid = (self.threshold_high + self.threshold_moderate) / 2.0
-            conf = 1.0 - abs(calibrated_prob - mid) / (mid - self.threshold_moderate + 1e-6)
+            conf = max(0.0, 1.0 - abs(calibrated_prob - mid) / (mid - self.threshold_moderate + 1e-6))
         elif verdict == Verdict.LOW:
-            conf = min(1.0, (self.threshold_moderate - calibrated_prob) / (self.threshold_moderate + 1e-6))
+            conf = min(1.0, max(0.0, (self.threshold_moderate - calibrated_prob) / (self.threshold_moderate + 1e-6)))
         else:
             conf = 0.0
 

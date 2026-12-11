@@ -165,11 +165,13 @@ async def create_analysis(
             from ai.registry import get_registry
 
             reg = get_registry()
+            cur_whisper = getattr(reg.get("whisper"), "version", None)
             cur_scam = getattr(reg.get("scam"), "version", None)
             cur_fuser = getattr(reg.get("fusion"), "version", None)
             stored_versions = existing.model_versions or {}
             versions_match = (
-                (not cur_scam or stored_versions.get("scam_classifier") == cur_scam)
+                (not cur_whisper or stored_versions.get("transcriber") == cur_whisper)
+                and (not cur_scam or stored_versions.get("scam_classifier") == cur_scam)
                 and (not cur_fuser or stored_versions.get("fuser") == cur_fuser)
             )
             if versions_match:

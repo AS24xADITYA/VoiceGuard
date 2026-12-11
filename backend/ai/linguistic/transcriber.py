@@ -69,7 +69,7 @@ class Transcriber(Component):
         model_size: str = "small",
         device: str = "cpu",
         compute_type: str = "int8",
-        version: str = "whisper-small-v0.1.0",
+        version: str = "whisper-small-v0.2.0",
     ) -> None:
         self._name: Final[str] = "whisper"
         self._version = version
@@ -179,11 +179,6 @@ class Transcriber(Component):
         full_text_pieces: list[str] = []
 
         for seg in segments_raw:
-            # Guard 4: Drop segments with extreme compression ratio (> 2.4)
-            if hasattr(seg, "compression_ratio") and seg.compression_ratio > 2.4:
-                hallucination_flags.append(f"COMPRESSION_RATIO_EXCEEDED_{seg.id}")
-                continue
-
             seg_text = seg.text.strip()
             if not seg_text:
                 continue
@@ -191,6 +186,13 @@ class Transcriber(Component):
             seg_dur = max(0.1, seg.end - seg.start)
             seg_conf = float(np.exp(getattr(seg, "avg_logprob", -0.5)))
             seg_conf = min(1.0, max(0.0, seg_conf))
+
+            # Guard 4: Drop segments with extreme compression ratio only when confidence is also low
+            # or compression is severely extreme (> 3.0), avoiding false drops on UTF-8 Indic scripts.
+            comp_ratio = getattr(seg, "compression_ratio", 1.0)
+            if comp_ratio > 3.0 or (comp_ratio > 2.4 and seg_conf < 0.45):
+                hallucination_flags.append(f"COMPRESSION_RATIO_EXCEEDED_{seg.id}")
+                continue
 
             extracted_segments.append(
                 Segment(
