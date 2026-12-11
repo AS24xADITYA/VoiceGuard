@@ -252,3 +252,83 @@ async def test_guest_analysis_session_binding(tmp_path: Path):
             deleted_check = await db.get(Analysis, "guest_ana_test_123")
             assert deleted_check is None
 
+
+@pytest.mark.asyncio
+async def test_list_analyses_verdict_filter():
+    """Verify GET /api/v1/analyses filters by verdict cleanly and isolates users."""
+    app = create_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        u1_res = await client.post(
+            "/api/v1/auth/register",
+            json={"email": "filter_u1@example.com", "password": "Password12345!"},
+        )
+        token1 = u1_res.json()["access_token"]
+        u1_id = u1_res.json()["user"]["id"]
+
+        u2_res = await client.post(
+            "/api/v1/auth/register",
+            json={"email": "filter_u2@example.com", "password": "Password12345!"},
+        )
+        u2_id = u2_res.json()["user"]["id"]
+
+        async with async_session_factory() as db:
+            db.add_all([
+                Analysis(
+                    id="f_high_1", user_id=u1_id, status="COMPLETE",
+                    audio_sha256="s1", duration_seconds=5.0, file_size_bytes=100,
+                    verdict="HIGH", risk_probability=0.95,
+                ),
+                Analysis(
+                    id="f_high_2", user_id=u1_id, status="COMPLETE",
+                    audio_sha256="s2", duration_seconds=6.0, file_size_bytes=100,
+                    verdict="HIGH", risk_probability=0.88,
+                ),
+                Analysis(
+                    id="f_mod_1", user_id=u1_id, status="COMPLETE",
+                    audio_sha256="s3", duration_seconds=7.0, file_size_bytes=100,
+                    verdict="MODERATE", risk_probability=0.41,
+                ),
+                Analysis(
+                    id="f_low_1", user_id=u1_id, status="COMPLETE",
+                    audio_sha256="s4", duration_seconds=4.0, file_size_bytes=100,
+                    verdict="LOW", risk_probability=0.05,
+                ),
+                Analysis(
+                    id="f_u2_high", user_id=u2_id, status="COMPLETE",
+                    audio_sha256="s5", duration_seconds=4.0, file_size_bytes=100,
+                    verdict="HIGH", risk_probability=0.99,
+                ),
+            ])
+            await db.commit()
+
+        headers = {"Authorization": f"Bearer {token1}"}
+
+        all_res = await client.get("/api/v1/analyses", headers=headers)
+        assert all_res.status_code == 200
+        assert all_res.json()["total"] == 4
+        assert len(all_res.json()["items"]) == 4
+
+        high_res = await client.get("/api/v1/analyses?verdict=HIGH", headers=headers)
+        assert high_res.status_code == 200
+        assert high_res.json()["total"] == 2
+        assert {item["id"] for item in high_res.json()["items"]} == {"f_high_1", "f_high_2"}
+
+        mod_res = await client.get("/api/v1/analyses?verdict=MODERATE", headers=headers)
+        assert mod_res.status_code == 200
+        assert mod_res.json()["total"] == 1
+        assert mod_res.json()["items"][0]["id"] == "f_mod_1"
+
+        low_res = await client.get("/api/v1/analyses?verdict=LOW", headers=headers)
+        assert low_res.status_code == 200
+        assert low_res.json()["total"] == 1
+        assert low_res.json()["items"][0]["id"] == "f_low_1"
+
+        inc_res = await client.get("/api/v1/analyses?verdict=INCONCLUSIVE", headers=headers)
+        assert inc_res.status_code == 200
+        assert inc_res.json()["total"] == 0
+        assert inc_res.json()["items"] == []
+
+        bad_res = await client.get("/api/v1/analyses?verdict=BOGUS", headers=headers)
+        assert bad_res.status_code == 400
+

@@ -12,6 +12,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
+import { extractApiError } from '../api/client';
 import { api } from '../api/endpoints';
 import { AnalysisSummaryItem, VerdictType } from '../types/api';
 import { VerdictBadge } from '../components/ui/Badge';
@@ -30,31 +31,38 @@ export const HistoryPage: React.FC = () => {
   // Filters
   const [verdictFilter, setVerdictFilter] = useState<string>('ALL');
 
-  const fetchHistory = async () => {
-    if (!isAuthenticated) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.analyses.list({
-        verdict: verdictFilter === 'ALL' ? undefined : verdictFilter,
-        page: 1,
-        page_size: 50,
-      });
-      setItems(res.items);
-      setTotal(res.total);
-    } catch (err: any) {
-      setError(err.response?.data?.detail || err.message || 'Failed to load history');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchHistory();
-    } else {
+    if (!isAuthenticated) {
       setLoading(false);
+      return;
     }
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await api.analyses.list({
+          verdict: verdictFilter === 'ALL' ? undefined : verdictFilter,
+          page: 1,
+          page_size: 50,
+        });
+        if (!cancelled) {
+          setItems(res.items);
+          setTotal(res.total);
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setError(extractApiError(err, 'Failed to load history'));
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [isAuthenticated, verdictFilter]);
 
   const handleDelete = async (e: React.MouseEvent, id: string) => {
@@ -143,17 +151,27 @@ export const HistoryPage: React.FC = () => {
         <div className="py-20 text-center space-y-4 max-w-md mx-auto">
           <FileAudio className="w-12 h-12 text-text-tertiary mx-auto opacity-40" />
           <div>
-            <h3 className="text-base font-semibold text-text-primary font-mono">No Analyses Found</h3>
+            <h3 className="text-base font-semibold text-text-primary font-mono">
+              {verdictFilter === 'ALL' ? 'No Analyses Found' : `No ${verdictFilter} Records`}
+            </h3>
             <p className="text-xs text-text-tertiary mt-1">
-              You have not submitted any audio files under this account yet.
+              {verdictFilter === 'ALL'
+                ? 'You have not submitted any audio files under this account yet.'
+                : `No archived analyses match the ${verdictFilter} verdict filter.`}
             </p>
           </div>
-          <Link to="/analyze">
-            <Button variant="primary" size="sm">
-              <Mic className="w-4 h-4 mr-1" />
-              <span>Submit First Analysis</span>
+          {verdictFilter === 'ALL' ? (
+            <Link to="/analyze">
+              <Button variant="primary" size="sm">
+                <Mic className="w-4 h-4 mr-1" />
+                <span>Submit First Analysis</span>
+              </Button>
+            </Link>
+          ) : (
+            <Button variant="secondary" size="sm" onClick={() => setVerdictFilter('ALL')}>
+              Show All Records
             </Button>
-          </Link>
+          )}
         </div>
       ) : (
         /* History Table per 09 §4.5 */

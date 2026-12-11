@@ -12,7 +12,7 @@ from __future__ import annotations
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -350,15 +350,22 @@ async def list_analyses(
     db: Annotated[AsyncSession, Depends(get_db)],
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    verdict: Literal["LOW", "MODERATE", "HIGH", "INCONCLUSIVE"] | None = Query(
+        None, description="Optional verdict filter"
+    ),
 ) -> AnalysisListResponse:
+    filters = [Analysis.user_id == current_user.id]
+    if verdict is not None:
+        filters.append(Analysis.verdict == verdict)
+
     # Total count query
-    count_stmt = select(func.count(Analysis.id)).where(Analysis.user_id == current_user.id)
+    count_stmt = select(func.count(Analysis.id)).where(*filters)
     total = (await db.execute(count_stmt)).scalar() or 0
 
     # Paged query
     stmt = (
         select(Analysis)
-        .where(Analysis.user_id == current_user.id)
+        .where(*filters)
         .order_by(desc(Analysis.created_at))
         .offset((page - 1) * page_size)
         .limit(page_size)
