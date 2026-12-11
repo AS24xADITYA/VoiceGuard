@@ -12,6 +12,7 @@ import {
   ChallengeVerifyResponse,
   VerdictType,
 } from '../../types/api';
+import { extractApiError } from '../../api/client';
 import { api } from '../../api/endpoints';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
@@ -23,15 +24,6 @@ export interface ChallengePanelProps {
   initialVerdict?: VerdictType;
   initialRiskProb?: number;
   onVerificationComplete?: (verifyRes: ChallengeVerifyResponse) => void;
-}
-
-function _extractApiError(err: any, fallback: string): string {
-  const errObj = err?.response?.data?.error;
-  if (errObj && typeof errObj.message === 'string') return errObj.message;
-  const detail = err?.response?.data?.detail;
-  if (typeof detail === 'string') return detail;
-  if (detail && typeof detail.message === 'string') return detail.message;
-  return err?.message || fallback;
 }
 
 export const ChallengePanel: React.FC<ChallengePanelProps> = ({
@@ -55,7 +47,7 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
       setChallengeData(res);
       setStep('brief');
     } catch (err: any) {
-      setError(_extractApiError(err, 'Failed to issue challenge'));
+      setError(extractApiError(err, 'Failed to issue challenge'));
     } finally {
       setLoading(false);
     }
@@ -80,7 +72,7 @@ export const ChallengePanel: React.FC<ChallengePanelProps> = ({
         onVerificationComplete(verifyRes);
       }
     } catch (err: any) {
-      setError(_extractApiError(err, 'Failed to verify response'));
+      setError(extractApiError(err, 'Failed to verify response'));
       setStep('brief');
     }
   };

@@ -14,6 +14,7 @@ IMPORTANT: This module must NOT import from app/, db/, or any web framework.
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Final
@@ -38,6 +39,13 @@ TACTIC_CATEGORIES: Final[list[str]] = [
     "SECRECY",
     "REMOTE_ACCESS",
 ]
+
+_STOPWORDS: Final[set[str]] = {
+    "the", "and", "for", "are", "was", "were", "been", "being", "have", "has", "had",
+    "that", "this", "these", "those", "with", "from", "your", "you", "our", "some",
+    "yes", "not", "but", "can", "will", "just", "all", "what", "how", "who", "its",
+    "it's", "she", "his", "her", "him", "they", "them", "there", "here", "well", "into",
+}
 
 
 class ScamIntentModel(nn.Module):
@@ -149,7 +157,7 @@ class ScamIntentClassifier(Component):
         base_model: str = "xlm-roberta-base",
         device: str = "cpu",
         category_threshold: float = 0.40,
-        version: str = "scam-xlm-roberta-smoketest-v0",
+        version: str = "scam-xlm-roberta-v1.1",
     ) -> None:
         self._name: Final[str] = "scam_classifier"
         self._version = version
@@ -225,6 +233,93 @@ class ScamIntentClassifier(Component):
         if not self._is_loaded or self.model is None:
             self.load()
 
+    def _build_windows(self, text: str) -> list[tuple[int, int, str]]:
+        """Build overlapping sentence/clause and token-length windows with character offsets.
+
+        Matches the short-to-medium utterance scale of fine-tuning while preserving
+        long-range context, preventing multi-turn greetings/filler from diluting
+        coercive scam requests.
+        """
+        n_chars = len(text)
+        # Collect sentence spans: (start_char, end_char)
+        sent_spans: list[tuple[int, int]] = []
+        for m in re.finditer(r"[^.!?\n]+(?:[.!?]+|\n|$)", text):
+            s_start, s_end = m.start(), m.end()
+            while s_start < s_end and text[s_start].isspace():
+                s_start += 1
+            while s_end > s_start and text[s_end - 1].isspace():
+                s_end -= 1
+            if s_end > s_start:
+                sent_spans.append((s_start, s_end))
+
+        if not sent_spans:
+            return [(0, n_chars, text)]
+
+        windows: list[tuple[int, int, str]] = []
+        seen_ranges: set[tuple[int, int]] = set()
+
+        def _add_window(ws: int, we: int) -> None:
+            if (ws, we) not in seen_ranges and we > ws:
+                seen_ranges.add((ws, we))
+                windows.append((ws, we, text[ws:we]))
+
+        # Short input (<= 55 words and <= 2 sentences): single full window
+        total_words = len(text.split())
+        if len(sent_spans) <= 2 and total_words <= 55:
+            _add_window(0, n_chars)
+            return windows
+
+        # Sentence-group sliding windows (~35-65 words with ~half-window stride for speed & balance)
+        idx = 0
+        while idx < len(sent_spans):
+            w_start = sent_spans[idx][0]
+            j = idx
+            word_count = 0
+            while j < len(sent_spans):
+                s_words = len(text[sent_spans[j][0] : sent_spans[j][1]].split())
+                if j > idx and word_count + s_words > 65:
+                    break
+                word_count += s_words
+                j += 1
+                if word_count >= 35 and (j - idx) >= 2:
+                    break
+            w_end = sent_spans[j - 1][1]
+            _add_window(w_start, w_end)
+            if j >= len(sent_spans):
+                break
+            step_sents = max(1, (j - idx) // 2)
+            idx += step_sents
+
+        # Also include wider ~160-word context windows for long transcripts
+        if total_words > 80:
+            word_matches = list(re.finditer(r"\S+", text))
+            step = 100
+            win_w = 160
+            for start_w in range(0, len(word_matches), step):
+                end_w = min(len(word_matches) - 1, start_w + win_w - 1)
+                _add_window(word_matches[start_w].start(), word_matches[end_w].end())
+                if end_w == len(word_matches) - 1:
+                    break
+        else:
+            _add_window(0, n_chars)
+
+        return windows
+
+    @staticmethod
+    def _expand_to_word_bounds(text: str, c_start: int, c_end: int) -> tuple[int, int]:
+        """Expand subword token offsets cleanly to full alphanumeric word boundaries."""
+        while c_start > 0 and (text[c_start - 1].isalnum() or text[c_start - 1] in ",'_-"):
+            if text[c_start - 1] == "," and c_start >= 2 and not (text[c_start - 2].isdigit() and text[c_start].isdigit()):
+                break
+            c_start -= 1
+        while c_end < len(text) and (text[c_end].isalnum() or text[c_end] in "'_-"):
+            c_end += 1
+        while c_start < c_end and text[c_start] in ",._-":
+            c_start += 1
+        while c_end > c_start and text[c_end - 1] in ",._-":
+            c_end -= 1
+        return c_start, c_end
+
     def score(self, transcript_input: TranscriptResult | str) -> ScamIntentResult:
         """Classify scam intent and identify triggered tactics and salient text spans.
 
@@ -253,82 +348,135 @@ class ScamIntentClassifier(Component):
                 inference_ms=int((time.perf_counter() - start_t) * 1000),
             )
 
-        # Tokenize with sliding window per 05 §3.2 (max_length 256, stride 64)
+        assert self.model is not None
+        windows = self._build_windows(text)
+        win_texts = [w[2] for w in windows]
+
+        # Batch inference across all windows
+        win_offsets: list[np.ndarray] = []
+        win_input_ids_list: list[torch.Tensor] = []
+        win_masks_list: list[torch.Tensor] = []
+
         if self.tokenizer is not None:
             encoding = self.tokenizer(
-                text,
+                win_texts,
                 return_tensors="pt",
+                padding=True,
                 truncation=True,
                 max_length=256,
                 return_offsets_mapping=True,
             )
             input_ids = encoding["input_ids"].to(self.device)
             attention_mask = encoding["attention_mask"].to(self.device)
-            offset_mapping = encoding["offset_mapping"][0].cpu().numpy()
+            offset_mappings = encoding["offset_mapping"].cpu().numpy()
+            for idx_w in range(len(win_texts)):
+                win_input_ids_list.append(input_ids[idx_w : idx_w + 1])
+                win_masks_list.append(attention_mask[idx_w : idx_w + 1])
+                win_offsets.append(offset_mappings[idx_w])
         else:
             # Fallback token tensor if tokenizer not downloaded
-            tokens = [hash(w) % 10000 for w in text.split()[:256]]
-            input_ids = torch.tensor([tokens], dtype=torch.long, device=self.device)
-            attention_mask = torch.ones_like(input_ids)
-            offset_mapping = np.zeros((len(tokens), 2), dtype=int)
+            seqs = [[hash(w) % 10000 for w in wt.split()[:256]] for wt in win_texts]
+            max_len = max(len(s) for s in seqs)
+            padded_ids = [s + [0] * (max_len - len(s)) for s in seqs]
+            padded_masks = [[1] * len(s) + [0] * (max_len - len(s)) for s in seqs]
+            input_ids = torch.tensor(padded_ids, dtype=torch.long, device=self.device)
+            attention_mask = torch.tensor(padded_masks, dtype=torch.long, device=self.device)
+            for idx_w in range(len(win_texts)):
+                win_input_ids_list.append(input_ids[idx_w : idx_w + 1])
+                win_masks_list.append(attention_mask[idx_w : idx_w + 1])
+                win_offsets.append(np.zeros((max_len, 2), dtype=int))
 
-        # Inference
-        assert self.model is not None
         safe_preview = text[:80].encode("ascii", "backslashreplace").decode("ascii")
         log.info(
             "scam_input_tensor_stats",
             text_preview=safe_preview,
+            n_windows=len(win_texts),
             input_ids_shape=list(input_ids.shape),
-            token_ids=input_ids[0, :8].tolist(),
         )
+
         with torch.no_grad():
             b_logits, c_logits = self.model(input_ids=input_ids, attention_mask=attention_mask)
-            scam_prob = float(F.softmax(b_logits, dim=-1)[0, 1].item())
-            cat_probs = torch.sigmoid(c_logits)[0].cpu().numpy()
+            win_scam_probs = F.softmax(b_logits, dim=-1)[:, 1].cpu().numpy()
+            win_cat_probs = torch.sigmoid(c_logits).cpu().numpy()
+
+        n_wins = len(win_texts)
+        if n_wins == 1:
+            scam_prob = float(win_scam_probs[0])
+            agg_cat_probs = win_cat_probs[0]
+        else:
+            sorted_p = sorted((float(p) for p in win_scam_probs), reverse=True)
+            active = [p for p in sorted_p if p >= 0.55]
+            if len(active) >= 2:
+                scam_prob = 0.55 * sorted_p[0] + 0.45 * float(np.mean(active[:3]))
+            elif len(active) == 1:
+                scam_prob = 0.65 * sorted_p[0] + 0.35 * float(np.mean(sorted_p[: min(3, len(sorted_p))]))
+            else:
+                # No window crossed threshold: blend peak with full-call mean so single noisy turns don't dominate
+                scam_prob = 0.45 * sorted_p[0] + 0.55 * float(np.mean(sorted_p))
+            agg_cat_probs = np.max(win_cat_probs, axis=0)
 
         category_scores = {
-            cat: round(float(cat_probs[i]), 3) for i, cat in enumerate(TACTIC_CATEGORIES)
+            cat: round(float(agg_cat_probs[i]), 3) for i, cat in enumerate(TACTIC_CATEGORIES)
         }
         triggered = [
             cat for cat, s in category_scores.items() if s >= self.category_threshold
         ]
 
-        # Compute Integrated Gradients attribution for salient spans
+        # Run Integrated Gradients attribution on the peak-scoring window (only when risk signal exists)
+        best_win_idx = int(np.argmax(win_scam_probs))
+        win_char_start, win_char_end, _ = windows[best_win_idx]
+        best_input_ids = win_input_ids_list[best_win_idx]
+        best_mask = win_masks_list[best_win_idx]
+        best_offsets = win_offsets[best_win_idx]
+
         salient_spans: list[SalientSpan] = []
-        try:
-            with torch.enable_grad():
-                token_weights = compute_integrated_gradients_tokens(
-                    self.model, input_ids, attention_mask, target_class=1
-                )
-
-            # Map token weights to character offsets and pick top non-overlapping spans
-            ranked_token_indices = np.argsort(token_weights)[::-1]
-            for t_idx in ranked_token_indices:
-                if len(salient_spans) >= 5:
-                    break
-                w = float(token_weights[t_idx])
-                if w < 0.05:
-                    continue
-
-                c_start, c_end = int(offset_mapping[t_idx][0]), int(offset_mapping[t_idx][1])
-                if c_end > c_start and c_end <= len(text):
-                    span_text = text[c_start:c_end]
-                    # Check overlap
-                    overlap = any(
-                        not (c_end <= s.start or c_start >= s.end) for s in salient_spans
+        if scam_prob >= 0.30 or triggered:
+            try:
+                with torch.enable_grad():
+                    token_weights = compute_integrated_gradients_tokens(
+                        self.model, best_input_ids, best_mask, target_class=1
                     )
-                    if not overlap:
-                        salient_spans.append(
-                            SalientSpan(
-                                start=c_start,
-                                end=c_end,
-                                weight=round(w, 3),
-                                text=span_text,
-                            )
+
+                ranked_token_indices = np.argsort(token_weights)[::-1]
+                for t_idx in ranked_token_indices:
+                    if len(salient_spans) >= 5:
+                        break
+                    w = float(token_weights[t_idx])
+                    if w < 0.04:
+                        continue
+
+                    rel_start, rel_end = int(best_offsets[t_idx][0]), int(best_offsets[t_idx][1])
+                    if rel_end <= rel_start:
+                        continue
+
+                    abs_start = win_char_start + rel_start
+                    abs_end = win_char_start + rel_end
+                    abs_start, abs_end = self._expand_to_word_bounds(text, abs_start, abs_end)
+
+                    if abs_end > abs_start and abs_end <= len(text):
+                        span_text = text[abs_start:abs_end]
+                        cleaned = span_text.strip()
+                        if (
+                            len(cleaned) < 3
+                            or not any(ch.isalnum() for ch in cleaned)
+                            or cleaned.lower() in _STOPWORDS
+                        ):
+                            continue
+                        overlap = any(
+                            not (abs_end <= s.start or abs_start >= s.end) for s in salient_spans
                         )
-            salient_spans.sort(key=lambda s: s.start)
-        except Exception as e:
-            log.warning("salient_span_attribution_failed", error=str(e))
+                        if not overlap:
+                            salient_spans.append(
+                                SalientSpan(
+                                    start=abs_start,
+                                    end=abs_end,
+                                    weight=round(w, 3),
+                                    text=span_text,
+                                )
+                            )
+                salient_spans.sort(key=lambda s: s.start)
+            except Exception as e:
+                log.warning("salient_span_attribution_failed", error=str(e))
 
         return ScamIntentResult(
             scam_probability=round(scam_prob, 4),
@@ -336,7 +484,7 @@ class ScamIntentClassifier(Component):
             triggered_categories=triggered,
             category_threshold=self.category_threshold,
             salient_spans=salient_spans,
-            n_windows=1,
+            n_windows=n_wins,
             model_version=self.version,
             inference_ms=int((time.perf_counter() - start_t) * 1000),
         )

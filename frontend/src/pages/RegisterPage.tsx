@@ -4,6 +4,7 @@ import { Shield, Lock, Mail, User, AlertTriangle, ArrowRight } from 'lucide-reac
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { useAuthStore } from '../store/authStore';
+import { extractApiError } from '../api/client';
 import { api } from '../api/endpoints';
 
 export const RegisterPage: React.FC = () => {
@@ -23,8 +24,8 @@ export const RegisterPage: React.FC = () => {
       setError('Please fill in email and password.');
       return;
     }
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters long.');
+    if (password.length < 10 || password.length > 128) {
+      setError('Password must be between 10 and 128 characters long.');
       return;
     }
     if (password !== confirmPassword) {
@@ -37,23 +38,15 @@ export const RegisterPage: React.FC = () => {
 
     try {
       const res = await api.auth.register({
-        email,
+        email: email.trim(),
         password,
-        display_name: displayName || undefined,
+        display_name: displayName.trim() || undefined,
       });
 
-      // Automatically log in after registration
-      const formData = new FormData();
-      formData.append('username', email);
-      formData.append('password', password);
-      const loginRes = await api.auth.login(formData);
-
-      setAuth(loginRes.user, loginRes.access_token, loginRes.refresh_token);
+      setAuth(res.user, res.access_token, res.refresh_token);
       navigate('/history');
     } catch (err: any) {
-      setError(
-        err.response?.data?.detail || err.message || 'Registration failed. Email might already be in use.'
-      );
+      setError(extractApiError(err, 'Registration failed. Please check your details and try again.'));
     } finally {
       setLoading(false);
     }
@@ -119,7 +112,7 @@ export const RegisterPage: React.FC = () => {
 
           <div className="space-y-1.5">
             <label className="text-xs font-mono text-text-secondary block" htmlFor="password">
-              Password (min 8 characters)
+              Password (min 10 characters)
             </label>
             <div className="relative">
               <Lock className="w-4 h-4 text-text-tertiary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -127,7 +120,8 @@ export const RegisterPage: React.FC = () => {
                 id="password"
                 type="password"
                 required
-                minLength={8}
+                minLength={10}
+                maxLength={128}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••••••"

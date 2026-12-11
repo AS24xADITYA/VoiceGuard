@@ -162,18 +162,29 @@ async def create_analysis(
         )
         existing = (await db.execute(stmt)).scalars().first()
         if existing:
-            temp_file.unlink(missing_ok=True)
-            temp_dir.rmdir()
-            return AnalysisCreateResponse(
-                id=existing.id,
-                status=existing.status,
-                stage=existing.stage,
-                progress_pct=100,
-                created_at=existing.created_at,
-                poll_url=f"/api/v1/analyses/{existing.id}",
-                deduplicated=True,
-                guest_session_token=guest_session_token,
+            from ai.registry import get_registry
+
+            reg = get_registry()
+            cur_scam = getattr(reg.get("scam"), "version", None)
+            cur_fuser = getattr(reg.get("fusion"), "version", None)
+            stored_versions = existing.model_versions or {}
+            versions_match = (
+                (not cur_scam or stored_versions.get("scam_classifier") == cur_scam)
+                and (not cur_fuser or stored_versions.get("fuser") == cur_fuser)
             )
+            if versions_match:
+                temp_file.unlink(missing_ok=True)
+                temp_dir.rmdir()
+                return AnalysisCreateResponse(
+                    id=existing.id,
+                    status=existing.status,
+                    stage=existing.stage,
+                    progress_pct=100,
+                    created_at=existing.created_at,
+                    poll_url=f"/api/v1/analyses/{existing.id}",
+                    deduplicated=True,
+                    guest_session_token=guest_session_token,
+                )
 
     # 6. Create initial database row
     analysis = Analysis(

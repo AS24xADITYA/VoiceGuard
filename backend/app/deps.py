@@ -13,6 +13,7 @@ from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jose import JWTError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,9 +39,19 @@ async def get_current_user_optional(
         return None
 
     token = auth_header.credentials
-    payload = decode_token(token)
+    try:
+        payload = decode_token(token)
+    except JWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "AUTH_ERROR", "message": "Access token expired or invalid."},
+        ) from exc
+
     if payload is None or payload.get("type") != "access":
-        return None
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "AUTH_ERROR", "message": "Invalid access token."},
+        )
 
     user_id = payload.get("sub")
     if not user_id:

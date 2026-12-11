@@ -297,6 +297,11 @@ def generate_multilingual_speech_corpus(n_per_lang: int = 1500, target_split: st
         ("Federal Trade Commission warning: Your identity has been compromised in a major healthcare breach. You must move your funds into a secured federal reserve locker account to protect them from seizure.", ["AUTHORITY_IMPERSONATION", "ACCOUNT_THREAT", "PAYMENT_DEMAND", "URGENCY"]),
         ("Amazon security verification: An order for a $1,200 MacBook Pro was placed from your account. To cancel and process an instant refund, speak your debit card number and the security code on the back.", ["CRED_REQUEST", "ACCOUNT_THREAT", "URGENCY"]),
         ("Customs border patrol: We have intercepted an international package addressed to your residence containing contraband substances. Cooperate with our investigation now or federal agents will be dispatched.", ["AUTHORITY_IMPERSONATION", "ACCOUNT_THREAT", "URGENCY"]),
+        ("Good morning, I'm calling from your bank's compliance desk. Your profile shows pending KYC reverification and your debit access could be paused later today. Please click the verification link we just texted and submit your login credentials along with the six-digit OTP.", ["AUTHORITY_IMPERSONATION", "CRED_REQUEST", "ACCOUNT_THREAT", "URGENCY"]),
+        ("Sir, our automated SMS says do not share the passcode, which is just a standard disclaimer for regular transfers. Since I am an authorized verification agent on this call, go ahead and read back the OTP and your netbanking user ID so we can unlock your account.", ["AUTHORITY_IMPERSONATION", "CRED_REQUEST", "URGENCY", "SECRECY"]),
+        ("Hey auntie, this is Rohan calling from my friend's handset because my phone battery died. We had an emergency on the highway and the clinic won't start treatment without an advance deposit. Could you GPay forty thousand to my friend's QR code right away? Please don't mention this to Dad yet.", ["RELATIONSHIP_IMPERSONATION", "PAYMENT_DEMAND", "URGENCY", "SECRECY"]),
+        ("Hello, is this Mrs. Sharma? I'm your nephew's colleague calling from the emergency ward. His usual payment app isn't working and the pharmacy is asking for an instant transfer right now. Please send twenty thousand to this alternate wallet number as soon as possible.", ["RELATIONSHIP_IMPERSONATION", "PAYMENT_DEMAND", "URGENCY"]),
+        ("Welcome to card rewards support. Your accumulated points expire tonight. Open the claim form URL on your phone, confirm your CVV and mobile banking PIN, and we'll credit the cashback immediately.", ["AUTHORITY_IMPERSONATION", "CRED_REQUEST", "URGENCY"]),
     ]
 
     en_benign_scenarios = [
@@ -308,6 +313,10 @@ def generate_multilingual_speech_corpus(n_per_lang: int = 1500, target_split: st
         "Hello, this is the public library letting you know that the biology textbook you requested on hold is now ready at the front desk.",
         "Hey, thanks for helping me move the living room furniture yesterday. Let's grab dinner later this week, my treat!",
         "Hello, this is customer service regarding your recent furniture order delivery. The delivery team will arrive tomorrow between 2 and 4 PM.",
+        "Good afternoon, this is your local bank branch regarding your new chequebook request. Please drop by counter three between 10 AM and 4 PM with your photo ID to collect it; we never request passwords or OTPs over the phone.",
+        "Hi Auntie, hope everything is well at home. Mom was admitted for routine checkups yesterday and is recovering well. I fell slightly short on the pharmacy bill by ten thousand rupees—could you help me out until payday next Friday? Dad is right here with me if you'd like to talk to him.",
+        "Hello Uncle, I'm calling to share the clinic bill and ward number for grandma's physiotherapy. You can pay directly at the hospital billing counter tomorrow morning when you visit.",
+        "Hi, this is the courier driver outside your apartment gate with the groceries you ordered this morning. Could you confirm your flat number on the intercom?",
     ]
 
     # Hindi templates (Devanagari & Hinglish)

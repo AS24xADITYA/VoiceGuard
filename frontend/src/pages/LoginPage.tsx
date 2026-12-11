@@ -4,6 +4,7 @@ import { Shield, Lock, Mail, AlertTriangle, ArrowRight } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { useAuthStore } from '../store/authStore';
+import { extractApiError } from '../api/client';
 import { api } from '../api/endpoints';
 
 export const LoginPage: React.FC = () => {
@@ -26,17 +27,14 @@ export const LoginPage: React.FC = () => {
     setError(null);
 
     try {
-      const formData = new FormData();
-      formData.append('username', email);
-      formData.append('password', password);
-
-      const res = await api.auth.login(formData);
+      const res = await api.auth.login({
+        email: email.trim(),
+        password,
+      });
       setAuth(res.user, res.access_token, res.refresh_token);
       navigate('/history');
     } catch (err: any) {
-      setError(
-        err.response?.data?.detail || err.message || 'Login failed. Please check your credentials.'
-      );
+      setError(extractApiError(err, 'Login failed. Please check your credentials.'));
     } finally {
       setLoading(false);
     }

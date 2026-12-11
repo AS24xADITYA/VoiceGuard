@@ -102,3 +102,77 @@ async def test_refresh_token_rotation_and_family_revocation():
         # 3. Because of family revocation, refresh_2 should now also be invalidated!
         ref_res_2 = await client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_2})
         assert ref_res_2.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_auth_validation_security_and_logout():
+    app = create_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Multipart form-data sent to JSON login endpoint must return 400 (not 500 bytes error)
+        secret_pw = "MySecretMultipartPw123!"
+        bad_ct = await client.post(
+            "/api/v1/auth/login",
+            data={"username": "alice@example.com", "password": secret_pw},
+        )
+        assert bad_ct.status_code == 400
+        bad_body = bad_ct.json()
+        assert bad_body["error"]["code"] == "VALIDATION_ERROR"
+        assert secret_pw not in bad_ct.text
+
+        # 2. Password policy bounds (min 10, max 128) must be enforced without echoing input
+        short_pw = "Short123!"
+        short_res = await client.post(
+            "/api/v1/auth/register",
+            json={"email": "carol@example.com", "password": short_pw},
+        )
+        assert short_res.status_code == 400
+        assert short_pw not in short_res.text
+
+        long_pw = "A" * 129
+        long_res = await client.post(
+            "/api/v1/auth/register",
+            json={"email": "carol@example.com", "password": long_pw},
+        )
+        assert long_res.status_code == 400
+        assert long_pw not in long_res.text
+
+        # 3. Register + logout must revoke refresh token server-side
+        reg = await client.post(
+            "/api/v1/auth/register",
+            json={"email": "carol@example.com", "password": "ValidPassword123!"},
+        )
+        assert reg.status_code == 201
+        refresh_tok = reg.json()["refresh_token"]
+
+        logout_res = await client.post("/api/v1/auth/logout", json={"refresh_token": refresh_tok})
+        assert logout_res.status_code == 204
+
+        post_logout_ref = await client.post(
+            "/api/v1/auth/refresh", json={"refresh_token": refresh_tok}
+        )
+        assert post_logout_ref.status_code == 401
+
+        # 4. Expired access token must return 401 (never unhandled 500) on both /auth/me and /analyses
+        from datetime import UTC, datetime, timedelta
+        from jose import jwt as jose_jwt
+
+        settings = get_settings()
+        expired_jwt = jose_jwt.encode(
+            {
+                "type": "access",
+                "sub": reg.json()["user"]["id"],
+                "exp": datetime.now(UTC) - timedelta(minutes=5),
+            },
+            settings.jwt_secret,
+            algorithm=settings.jwt_algorithm,
+        )
+        me_exp = await client.get(
+            "/api/v1/auth/me", headers={"Authorization": f"Bearer {expired_jwt}"}
+        )
+        assert me_exp.status_code == 401
+        ana_exp = await client.post(
+            "/api/v1/analyses",
+            headers={"Authorization": f"Bearer {expired_jwt}"},
+        )
+        assert ana_exp.status_code == 401

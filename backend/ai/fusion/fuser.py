@@ -45,7 +45,7 @@ class FusionEngine(Component):
         model_path: Path | str | None = None,
         threshold_moderate: float = DEFAULT_THRESHOLD_MODERATE,
         threshold_high: float = DEFAULT_THRESHOLD_HIGH,
-        version: str = "fusion-lr-calibrated-smoketest-v0",
+        version: str = "fusion-lr-calibrated-v1.1",
     ) -> None:
         self._name: Final[str] = "fusion"
         self._version = version
@@ -55,6 +55,7 @@ class FusionEngine(Component):
 
         self.model: Any = None
         self.calibrator: Any = None
+        self.scaler: Any = None
         self.coefficients: dict[str, float] = {}
         self.intercept: float = 0.0
         self._is_loaded = False
@@ -111,6 +112,7 @@ class FusionEngine(Component):
                 data = pickle.load(f)
                 self.model = data.get("model")
                 self.calibrator = data.get("calibrator")
+                self.scaler = data.get("scaler")
                 if hasattr(self.model, "coef_"):
                     self.coefficients = dict(zip(FEATURE_NAMES, self.model.coef_[0]))
                     self.intercept = float(self.model.intercept_[0])
@@ -121,6 +123,7 @@ class FusionEngine(Component):
             self._is_loaded = False
             self.model = None
             self.calibrator = None
+            self.scaler = None
             self.coefficients = {}
             self._load_error = f"failed to load artifact at {self.model_path}: {e}"
             log.error("fusion_checkpoint_load_failed", error=str(e))
@@ -128,6 +131,67 @@ class FusionEngine(Component):
     def warmup(self) -> None:
         if not self._is_loaded:
             self.load()
+
+    def _score_vector(
+        self,
+        feat_vector: list[float],
+        use_calibrator: bool = True,
+    ) -> tuple[float, float, list[dict[str, Any]]]:
+        """Score a 14-dim feature vector returning (raw_prob, calibrated_prob, contributions)."""
+        feat_dict = dict(zip(FEATURE_NAMES, feat_vector))
+        contributions: list[dict[str, Any]] = []
+
+        if self.scaler is not None:
+            raw_arr = np.array([feat_vector], dtype=np.float32)
+            scaled_arr = self.scaler.transform(raw_arr)
+            scaled_vec = scaled_arr[0]
+            log_odds = self.intercept
+            for idx, (name, val) in enumerate(feat_dict.items()):
+                coef = float(self.coefficients.get(name, 0.0))
+                contrib = coef * float(scaled_vec[idx])
+                log_odds += contrib
+                contributions.append({
+                    "feature": name,
+                    "value": round(float(val), 3),
+                    "contribution": round(contrib, 3),
+                    "direction": "increases_risk" if contrib > 0 else "decreases_risk",
+                })
+            raw_prob = float(1.0 / (1.0 + np.exp(-np.clip(log_odds, -30.0, 30.0))))
+            if use_calibrator and self.calibrator is not None:
+                try:
+                    calibrated_prob = float(self.calibrator.predict_proba(scaled_arr)[0, 1])
+                except Exception:
+                    calibrated_prob = raw_prob
+            else:
+                calibrated_prob = raw_prob
+        else:
+            log_odds = self.intercept
+            for name, val in feat_dict.items():
+                coef = float(self.coefficients.get(name, 0.0))
+                contrib = coef * (val - 0.5)
+                log_odds += contrib
+                contributions.append({
+                    "feature": name,
+                    "value": round(float(val), 3),
+                    "contribution": round(contrib, 3),
+                    "direction": "increases_risk" if contrib > 0 else "decreases_risk",
+                })
+            raw_prob = float(1.0 / (1.0 + np.exp(-np.clip(log_odds, -30.0, 30.0))))
+            if use_calibrator and self.calibrator is not None:
+                try:
+                    if hasattr(self.calibrator, "predict_proba"):
+                        calibrated_prob = float(
+                            self.calibrator.predict_proba(np.array([feat_vector], dtype=np.float32))[0, 1]
+                        )
+                    else:
+                        calibrated_prob = float(self.calibrator.predict([raw_prob])[0])
+                except Exception:
+                    calibrated_prob = raw_prob
+            else:
+                calibrated_prob = raw_prob
+
+        contributions.sort(key=lambda c: abs(c["contribution"]), reverse=True)
+        return raw_prob, float(np.clip(calibrated_prob, 0.0, 1.0)), contributions
 
     def fuse(
         self,
@@ -153,38 +217,8 @@ class FusionEngine(Component):
         feat_vector = features.to_vector()
         feat_dict = dict(zip(FEATURE_NAMES, feat_vector))
 
-        # 1. Compute raw log-odds score
-        log_odds = self.intercept
-        contributions: list[dict[str, Any]] = []
-
-        for name, val in feat_dict.items():
-            coef = self.coefficients.get(name, 0.0)
-            contrib = coef * (val - 0.5)  # zero-centered contribution
-            log_odds += contrib
-
-            direction = "increases_risk" if contrib > 0 else "decreases_risk"
-            contributions.append({
-                "feature": name,
-                "value": round(val, 3),
-                "contribution": round(contrib, 3),
-                "direction": direction,
-            })
-
-        # Sort contributions by absolute magnitude descending
-        contributions.sort(key=lambda c: abs(c["contribution"]), reverse=True)
-
-        # 2. Probability computation & calibration
-        raw_prob = float(1.0 / (1.0 + np.exp(-log_odds)))
-
-        if self.calibrator is not None:
-            try:
-                calibrated_prob = float(self.calibrator.predict([raw_prob])[0])
-            except Exception:
-                calibrated_prob = raw_prob
-        else:
-            calibrated_prob = raw_prob
-
-        calibrated_prob = float(np.clip(calibrated_prob, 0.0, 1.0))
+        # 1-2. Compute calibrated probability and feature contributions
+        _, calibrated_prob, contributions = self._score_vector(feat_vector, use_calibrator=True)
 
         # 3. Base verdict mapping per 05 §5.3
         if calibrated_prob >= self.threshold_high:
@@ -219,11 +253,10 @@ class FusionEngine(Component):
             )
 
         # 6. Hard Override 3: Quality-gated acoustic weighting & calibration (Condition C5 mitigation)
-        # Per Condition C5 empirical findings: ASVspoof-trained acoustic CNN exhibits a 100% false-positive rate
-        # on ordinary consumer microphones (laptop/phone mics, room reverb, SNR < 30 dB), clustering at ~0.85.
-        # When audio is recorded in consumer-mic/room acoustics and linguistic scam intent is low/absent,
-        # the acoustic score is uncorroborated. Without linguistic corroboration, risk is attenuated to
-        # LOW or MODERATE rather than falsely declaring HIGH risk fraud.
+        # Per Condition C5 empirical findings: ASVspoof-trained acoustic CNN exhibits a high false-positive
+        # baseline (~0.85) on ordinary consumer microphones (SNR < 30 dB or quality < 0.93).
+        # Instead of flat clamping, attenuate the uncorroborated acoustic feature mass in log-odds space
+        # toward a benign baseline proportionally to corroborating linguistic/challenge evidence.
         is_consumer_acoustics = False
         snr: float | None = None
         if quality is not None:
@@ -233,17 +266,65 @@ class FusionEngine(Component):
         elif features.audio_quality_score < 0.93:
             is_consumer_acoustics = True
 
-        is_acoustic_elevated = features.acoustic_spoof_prob >= 0.65
-        is_linguistic_benign = features.linguistic_available > 0.5 and features.scam_prob < 0.30
+        is_acoustic_elevated = features.acoustic_spoof_prob >= 0.50
+        # tau_linguistic = 0.50; if scam_prob < 0.50 and no scam tactic category fired (< 0.40),
+        # linguistic branch has NOT confirmed scam intent, so C5 attenuation prevents false HIGH.
+        is_linguistic_uncorroborated = (
+            features.linguistic_available > 0.5
+            and features.scam_prob < 0.50
+            and features.scam_max_category < 0.40
+        )
+        challenge_not_failing = (
+            features.challenge_available < 0.5 or features.challenge_consistency >= 0.60
+        )
 
-        if is_consumer_acoustics and is_acoustic_elevated and is_linguistic_benign and verdict != Verdict.INCONCLUSIVE:
-            corrob_ratio = max(0.0, min(1.0, features.scam_prob / 0.30))
-            # Attenuation ceiling: if scam_prob is near zero, risk capped at LOW (<=0.28).
-            # As scam_prob approaches 0.30, risk scales up through MODERATE.
-            max_allowed_risk = 0.28 + corrob_ratio * (0.58 - 0.28)
-            if calibrated_prob > max_allowed_risk:
-                old_prob = calibrated_prob
-                calibrated_prob = round(max_allowed_risk, 4)
+        if (
+            is_consumer_acoustics
+            and is_acoustic_elevated
+            and is_linguistic_uncorroborated
+            and challenge_not_failing
+            and verdict != Verdict.INCONCLUSIVE
+        ):
+            corrob_ratio = max(
+                0.0,
+                min(1.0, max(features.scam_prob, 0.70 * features.scam_max_category) / 0.50),
+            )
+            excess_beyond_c5 = max(0.0, features.acoustic_spoof_prob - 0.85) / 0.15
+
+            attenuated_features = FusionFeatures(
+                acoustic_available=features.acoustic_available,
+                acoustic_spoof_prob=round(
+                    0.02 + 0.18 * excess_beyond_c5 + corrob_ratio * (features.acoustic_spoof_prob - 0.02),
+                    4,
+                ),
+                acoustic_uncertainty=round(
+                    0.10 + 0.15 * excess_beyond_c5 + corrob_ratio * (features.acoustic_uncertainty - 0.10),
+                    4,
+                ),
+                acoustic_window_std=features.acoustic_window_std,
+                linguistic_available=features.linguistic_available,
+                scam_prob=features.scam_prob,
+                scam_max_category=features.scam_max_category,
+                scam_n_categories=features.scam_n_categories,
+                transcript_reliable=features.transcript_reliable,
+                language_supported=features.language_supported,
+                transcript_length_norm=features.transcript_length_norm,
+                challenge_available=features.challenge_available,
+                challenge_consistency=features.challenge_consistency,
+                audio_quality_score=features.audio_quality_score,
+            )
+
+            # Use continuous logistic regression score for smooth, non-stepped attenuation under C5
+            att_raw, _, att_contribs = self._score_vector(
+                attenuated_features.to_vector(), use_calibrator=False
+            )
+            max_allowed_risk = 0.29 + corrob_ratio * (0.58 - 0.29)
+            old_prob = calibrated_prob
+            new_prob = round(min(att_raw, max_allowed_risk), 4)
+
+            if new_prob < calibrated_prob:
+                calibrated_prob = new_prob
+                contributions = att_contribs
 
                 # Re-evaluate verdict under attenuated probability
                 if calibrated_prob >= self.threshold_high:
@@ -262,16 +343,6 @@ class FusionEngine(Component):
                     f"linguistic scam intent ({features.scam_prob:.2%}), fused risk was attenuated from {old_prob:.2%} "
                     f"to {calibrated_prob:.2%} ({verdict.value})."
                 )
-
-                # Also scale down acoustic contribution in the explanation vector so chart aligns with verdict
-                for c in contributions:
-                    if c["feature"] in ("acoustic_spoof_prob", "acoustic_uncertainty"):
-                        c["contribution"] = round(float(c["contribution"]) * corrob_ratio, 3)
-                        if abs(c["contribution"]) < 0.001:
-                            c["contribution"] = 0.0
-                        c["direction"] = "increases_risk" if c["contribution"] > 0 else "decreases_risk"
-
-                contributions.sort(key=lambda c: abs(c["contribution"]), reverse=True)
 
         # Confidence: distance from nearest decision boundary
         if verdict == Verdict.HIGH:

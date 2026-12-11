@@ -17,10 +17,8 @@ import {
 export const api = {
   // Auth
   auth: {
-    login: async (formData: FormData) => {
-      const res = await apiClient.post('/auth/login', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
+    login: async (payload: { email: string; password: string }) => {
+      const res = await apiClient.post('/auth/login', payload);
       return res.data;
     },
     register: async (payload: { email: string; password: string; display_name?: string }) => {
@@ -31,8 +29,8 @@ export const api = {
       const res = await apiClient.get('/auth/me');
       return res.data;
     },
-    logout: async () => {
-      const res = await apiClient.post('/auth/logout');
+    logout: async (refreshToken: string) => {
+      const res = await apiClient.post('/auth/logout', { refresh_token: refreshToken });
       return res.data;
     },
   },

@@ -10,13 +10,15 @@ from pydantic import BaseModel, EmailStr, Field
 
 class RegisterRequest(BaseModel):
     email: EmailStr
-    password: str = Field(..., min_length=10, description="Password must be at least 10 characters")
+    password: str = Field(
+        ..., min_length=10, max_length=128, description="Password must be between 10 and 128 characters"
+    )
     display_name: str | None = Field(None, max_length=80)
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(..., max_length=128)
 
 
 class RefreshRequest(BaseModel):

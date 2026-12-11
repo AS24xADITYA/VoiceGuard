@@ -7,7 +7,7 @@ import { api } from '../../api/endpoints';
 export const Navbar: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, isAuthenticated, logout } = useAuthStore();
+  const { user, isAuthenticated, refreshToken, logout } = useAuthStore();
   const [systemHealthy, setSystemHealthy] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -25,6 +25,9 @@ export const Navbar: React.FC = () => {
   }, []);
 
   const handleLogout = () => {
+    if (refreshToken) {
+      api.auth.logout(refreshToken).catch(() => {});
+    }
     logout();
     navigate('/');
   };

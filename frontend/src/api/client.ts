@@ -61,8 +61,13 @@ apiClient.interceptors.response.use(
   },
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+    const reqUrl = originalRequest?.url || '';
+    const isAuthCredentialEndpoint =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/register') ||
+      reqUrl.includes('/auth/refresh');
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && !originalRequest._retry && !isAuthCredentialEndpoint) {
       const authStore = useAuthStore.getState();
       const refreshToken = authStore.refreshToken;
 
@@ -112,3 +117,15 @@ apiClient.interceptors.response.use(
     return Promise.reject(error);
   },
 );
+
+/**
+ * Extract a human-readable error message from a VoiceGuard API error response.
+ */
+export function extractApiError(err: any, fallback: string): string {
+  const errObj = err?.response?.data?.error;
+  if (errObj && typeof errObj.message === 'string') return errObj.message;
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === 'string') return detail;
+  if (detail && typeof detail.message === 'string') return detail.message;
+  return err?.message || fallback;
+}

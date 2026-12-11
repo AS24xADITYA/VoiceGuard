@@ -13,6 +13,7 @@ from typing import Any, AsyncGenerator
 
 import structlog
 from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -217,13 +218,20 @@ def create_app() -> FastAPI:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         errors = exc.errors()
+        safe_errors = [
+            jsonable_encoder(
+                {k: v for k, v in e.items() if k != "input"},
+                custom_encoder={bytes: lambda b: f"<{len(b)} bytes>", BaseException: str},
+            )
+            for e in errors
+        ]
         msg = "; ".join(
             f"{'.'.join(str(l) for l in e.get('loc', []))}: {e.get('msg', '')}"
-            for e in errors
+            for e in safe_errors
         )
         return _build_error_response(
             "VALIDATION_ERROR", msg, status.HTTP_400_BAD_REQUEST,
-            details={"errors": errors},
+            details={"errors": safe_errors},
         )
 
     @app.exception_handler(StarletteHTTPException)

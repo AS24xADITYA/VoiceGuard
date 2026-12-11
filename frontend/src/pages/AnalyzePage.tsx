@@ -16,6 +16,7 @@ import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { StageProgress } from '../components/analysis/StageProgress';
 import { AudioRecorder } from '../components/analysis/AudioRecorder';
+import { extractApiError } from '../api/client';
 import { api } from '../api/endpoints';
 import { StageName, AnalysisPollResponse } from '../types/api';
 
@@ -185,11 +186,7 @@ export const AnalyzePage: React.FC = () => {
       setAnalysisId(res.id);
     } catch (err: any) {
       setIsSubmitting(false);
-      const detail = err.response?.data?.detail;
-      const msg = typeof detail === 'string'
-        ? detail
-        : detail?.message || err.message || 'Failed to submit audio for analysis.';
-      setValidationError(msg);
+      setValidationError(extractApiError(err, 'Failed to submit audio for analysis.'));
     }
   };
 
